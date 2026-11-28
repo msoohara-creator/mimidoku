@@ -143,3 +143,5 @@ label { font-size: 12px; color: var(--sub); display: grid; gap: 3px; }
   opacity: 0; pointer-events: none; transition: opacity .25s; max-width: 90vw; text-align: center; z-index: 9;
 }
 #toast.show { opacity: 1; }
+
+.btn.small.primary { padding: 5px 10px; }

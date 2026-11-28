@@ -13,17 +13,26 @@ const defaults = () => ({
   lastLog: null,      // 取り消し用
   settings: { goal: 15, remindAt: '21:00', notify: false },
   notifiedOn: '',
+  shelves: true,      // 「次に聴く」と「積読」を分ける版のデータかどうか
 });
 
 let state = load();
 let tab = 'today';
-let listFilter = 'queue';
+let listFilter = 'next';   // next=次に聴く / backlog=積読 / done=聴了
+let svcFilter = '';        // 積読の絞り込み
+let searchQ = '';
 let draft = null;     // 追加フォームの初期値（共有から開いたとき）
 
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
-    if (s && Array.isArray(s.books)) return { ...defaults(), ...s, settings: { ...defaults().settings, ...s.settings } };
+    if (s && Array.isArray(s.books)) {
+      if (!s.shelves) {   // 旧データの引き継ぎ：少なければ全部「次に聴く」、多ければ再生中の本だけ
+        const q = s.books.filter(b => b.status !== 'done');
+        q.forEach(b => { b.next = q.length <= 10 || b.status === 'listening'; });
+      }
+      return { ...defaults(), ...s, shelves: true, settings: { ...defaults().settings, ...s.settings } };
+    }
   } catch (e) { /* 壊れていたら初期化 */ }
   return defaults();
 }
@@ -77,7 +86,9 @@ function toast(msg) {
 /* ---------- 集計 ---------- */
 const todayMin = () => state.logs[dkey()] || 0;
 const current = () => state.books.find(b => b.status === 'listening');
-const queue = () => state.books.filter(b => b.status !== 'done');
+const queue = () => state.books.filter(b => b.status !== 'done');            // 聴了以外すべて
+const nextList = () => state.books.filter(b => b.status !== 'done' && b.next);  // 次に聴く（順番あり）
+const backlog = () => state.books.filter(b => b.status !== 'done' && !b.next);  // 積読
 const remaining = b => Math.max(0, (b.minutes || 0) - (b.listened || 0));
 
 function streak() {
@@ -125,7 +136,7 @@ function startBook(id) {
   state.books.forEach(b => { if (b.status === 'listening') b.status = 'queue'; });
   const i = state.books.findIndex(b => b.id === id); if (i < 0) return;
   const [b] = state.books.splice(i, 1);
-  b.status = 'listening'; state.books.unshift(b);
+  b.status = 'listening'; b.next = true; state.books.unshift(b);
   save(); render(); toast('「' + b.title + '」を聴き始めます');
 }
 function finishBook(id) {
@@ -135,11 +146,25 @@ function finishBook(id) {
   save(); render(); toast('聴了おめでとうございます 🎉');
 }
 function moveBook(id, dir) {
-  const q = queue(), i = q.findIndex(b => b.id === id), j = i + dir;
+  const q = nextList(), i = q.findIndex(b => b.id === id), j = i + dir;
   if (i < 0 || j < 0 || j >= q.length) return;
   const a = state.books.indexOf(q[i]), c = state.books.indexOf(q[j]);
   [state.books[a], state.books[c]] = [state.books[c], state.books[a]];
   save(); render();
+}
+function setNext(id, on) {
+  const i = state.books.findIndex(b => b.id === id); if (i < 0) return;
+  const [b] = state.books.splice(i, 1);
+  b.next = on;
+  if (!on && b.status === 'listening') b.status = 'queue';
+  state.books.push(b);                       // どちらの棚でも末尾へ
+  save(); render(); toast(on ? '「次に聴く」に入れました' : '積読に戻しました');
+}
+function pickRandom() {
+  const pool = backlog().filter(b => !svcFilter || b.service === svcFilter);
+  if (!pool.length) return toast('積読に本がありません');
+  const b = pool[Math.floor(Math.random() * pool.length)];
+  setNext(b.id, true); toast('「' + b.title + '」を選びました');
 }
 function addBook(f) {
   const title = f.title.value.trim();
@@ -149,9 +174,9 @@ function addBook(f) {
   state.books.push({
     id: uid(), title, author: f.author.value.trim(), url,
     service: f.service.value || detectService(url) || 'audiobookjp',
-    minutes, listened: 0, status: 'queue', addedAt: dkey(),
+    minutes, listened: 0, status: 'queue', addedAt: dkey(), next: f.toNext.checked,
   });
-  draft = null; save(); render(); toast('リストに追加しました');
+  draft = null; save(); render(); toast(f.toNext.checked ? '「次に聴く」に追加しました' : '積読に追加しました');
 }
 
 function addBulk(text, fallbackService) {
@@ -167,7 +192,7 @@ function addBulk(text, fallbackService) {
     n++;
   });
   if (!n) return toast('追加できる行がありませんでした');
-  save(); render(); toast(`${n}冊を追加しました`);
+  listFilter = 'backlog'; save(); render(); toast(`${n}冊を積読に追加しました`);
 }
 function setDuration(id) {
   const b = state.books.find(x => x.id === id); if (!b) return;
@@ -191,7 +216,7 @@ const openLink = (b, label, cls = 'btn small') =>
 
 function viewToday() {
   const goal = state.settings.goal, t = todayMin(), pct = Math.min(1, t / goal), done = t >= goal;
-  const C = 2 * Math.PI * 44, cur = current(), next = queue().filter(b => b !== cur).slice(0, 3);
+  const C = 2 * Math.PI * 44, cur = current(), next = nextList().filter(b => b !== cur).slice(0, 3);
   const now = new Date(), [rh, rm] = state.settings.remindAt.split(':').map(Number);
   const late = !t && (now.getHours() * 60 + now.getMinutes() >= rh * 60 + rm);
   const s = streak();
@@ -233,6 +258,9 @@ function viewToday() {
     h += `<section class="card"><h2>次の1冊を選びましょう</h2>
       <div class="t" style="font-weight:700;font-size:17px">${esc(next[0].title)}</div><div>${bookMeta(next[0])}</div>
       <div class="row" style="margin-top:10px"><button class="btn primary" data-act="start" data-id="${next[0].id}">この本を聴き始める</button></div></section>`;
+  } else if (backlog().length) {
+    h += `<section class="card"><h2>次に聴く本を選びましょう</h2><p style="margin:0 0 10px">積読が${backlog().length}冊あります。その中から、次に聴きたい数冊を選んでください。</p>
+      <div class="row"><button class="btn primary" data-act="gotoBacklog">積読から選ぶ</button><button class="btn" data-act="random">🎲 おまかせで1冊</button></div></section>`;
   } else {
     h += `<section class="card"><h2>はじめに</h2><p style="margin:0 0 10px">聴きたい本を「リスト」に追加すると、ここに次の1冊が表示されます。</p>
       <button class="btn primary" data-act="goto" data-tab="list">本を追加する</button></section>`;
@@ -242,7 +270,7 @@ function viewToday() {
   if (rest.length) {
     h += `<section class="card"><h2>このあと聴く本</h2>` +
       rest.map((b, i) => `<div class="book"><div class="pos">${i + 1}</div><div class="grow"><div class="t">${esc(b.title)}</div>${bookMeta(b)}</div></div>`).join('') +
-      `<div class="muted" style="margin-top:6px">リスト全体：${queue().length}冊</div></section>`;
+      `<div class="muted" style="margin-top:6px">次に聴く：${nextList().length}冊 ／ 積読：${backlog().length}冊</div></section>`;
   }
   return h;
 }
@@ -266,13 +294,14 @@ function viewList() {
         <label>再生時間（時間）<input name="h" type="number" min="0" max="200" inputmode="numeric" placeholder="例: 6"></label>
         <label>（分）<input name="m" type="number" min="0" max="59" inputmode="numeric" placeholder="例: 30"></label>
       </div>
+      <label style="display:flex;gap:8px;align-items:center;font-size:14px;color:inherit"><input name="toNext" type="checkbox" checked style="width:18px;height:18px"> 「次に聴く」に入れる（外すと積読へ）</label>
       <div class="row">
-        <button class="btn primary" type="submit">リストに追加</button>
+        <button class="btn primary" type="submit">追加</button>
         <button class="btn small" type="button" data-act="search" data-s="audiobookjp">audiobook.jpで探す</button>
         <button class="btn small" type="button" data-act="search" data-s="audible">Audibleで探す</button>
       </div>
     </form>
-    <details style="margin-top:14px"><summary class="muted" style="cursor:pointer">まとめて追加（1行に1冊）</summary>
+    <details style="margin-top:14px"><summary class="muted" style="cursor:pointer">まとめて追加（1行に1冊・積読に入ります）</summary>
       <div class="add" style="display:grid;gap:8px;margin-top:8px">
         <textarea id="bulkText" rows="6" placeholder="1行に1冊。タイトルだけでも、URLや再生時間を付けてもOK&#10;例）&#10;嫌われる勇気 6時間30分&#10;運動脳 | アンデシュ・ハンセン&#10;サピエンス全史 上 https://www.audible.co.jp/pd/…"></textarea>
         <div class="row">
@@ -281,29 +310,58 @@ function viewList() {
         </div>
       </div></details></section>`;
 
+  const nx = nextList(), bl = backlog();
   h += `<section class="card"><div class="seg">
-      <button data-act="filter" data-f="queue" class="${listFilter === 'queue' ? 'on' : ''}">聴く順 (${q.length})</button>
-      <button data-act="filter" data-f="audiobookjp" class="${listFilter === 'audiobookjp' ? 'on' : ''}">audiobook.jp</button>
-      <button data-act="filter" data-f="audible" class="${listFilter === 'audible' ? 'on' : ''}">Audible</button>
+      <button data-act="filter" data-f="next" class="${listFilter === 'next' ? 'on' : ''}">次に聴く (${nx.length})</button>
+      <button data-act="filter" data-f="backlog" class="${listFilter === 'backlog' ? 'on' : ''}">積読 (${bl.length})</button>
       <button data-act="filter" data-f="done" class="${listFilter === 'done' ? 'on' : ''}">聴了 (${done.length})</button>
     </div>`;
+  if (listFilter === 'next') {
+    h += `<p class="muted" style="margin:0 0 4px">いま聴く本と、このあと聴く本。▲▼で順番を変えられます。${nx.length > 7 ? '5冊前後に絞ると、次の1冊を選びやすくなります。' : ''}</p>`;
+  } else if (listFilter === 'backlog') {
+    h += `<div class="row" style="margin-bottom:8px">
+        <input class="grow" id="searchQ" type="text" placeholder="タイトル・著者で探す" value="${esc(searchQ)}" style="flex-basis:150px">
+        <select id="svcFilter" style="width:auto">
+          <option value="">すべて</option>
+          <option value="audiobookjp" ${svcFilter === 'audiobookjp' ? 'selected' : ''}>audiobook.jp</option>
+          <option value="audible" ${svcFilter === 'audible' ? 'selected' : ''}>Audible</option>
+        </select>
+        <button class="btn small" data-act="random">🎲 おまかせ</button>
+      </div>`;
+  }
+  return h + `<div id="rows">${listRows()}</div></section>`;
+}
 
-  const rows = listFilter === 'done' ? done : listFilter === 'queue' ? q : q.filter(b => b.service === listFilter);
-  if (!rows.length) h += `<p class="muted" style="margin:0">${listFilter === 'done' ? 'まだ聴き終えた本はありません。' : 'まだ本がありません。上のフォームから追加してください。'}</p>`;
-  h += rows.map(b => {
-    const pos = q.indexOf(b) + 1;
+function listRows() {
+  const nx = nextList();
+  let rows = listFilter === 'done' ? state.books.filter(b => b.status === 'done').reverse() : listFilter === 'next' ? nx : backlog();
+  if (listFilter === 'backlog') {
+    const q = searchQ.trim().toLowerCase();
+    rows = rows.filter(b => (!svcFilter || b.service === svcFilter) && (!q || (b.title + ' ' + (b.author || '')).toLowerCase().includes(q)));
+  }
+  if (!rows.length) {
+    return `<p class="muted" style="margin:0">${listFilter === 'done' ? 'まだ聴き終えた本はありません。'
+      : listFilter === 'next' ? (backlog().length ? '「積読」から、次に聴きたい本を選んで入れてください。' : 'まだ本がありません。上のフォームから追加してください。')
+      : (searchQ || svcFilter) ? '条件に合う本がありません。' : '積読は空です。'}</p>`;
+  }
+  const head = listFilter === 'backlog' ? `<p class="muted" style="margin:0">${rows.length}冊</p>` : '';
+  return head + rows.map(b => {
     const title = b.url ? `<a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.title)}</a>` : esc(b.title);
+    const dur = `<button class="btn small" data-act="dur" data-id="${b.id}">${b.minutes ? '時間を変更' : '時間を設定'}</button>`;
+    const del = `<button class="btn small ghost" data-act="del" data-id="${b.id}">削除</button>`;
     const acts = b.status === 'done'
-      ? `<span class="muted">${esc(b.finishedAt || '')} 聴了</span> <button class="btn small ghost" data-act="del" data-id="${b.id}">削除</button>`
-      : `${b.status === 'listening' ? '<span class="muted">再生中</span>' : `<button class="btn small" data-act="start" data-id="${b.id}">聴き始める</button>`}
-         <button class="btn small" data-act="finish" data-id="${b.id}">聴了</button>
-         <button class="btn small" data-act="dur" data-id="${b.id}">${b.minutes ? '時間を変更' : '時間を設定'}</button>
-         ${listFilter === 'queue' ? `<button class="btn small" data-act="up" data-id="${b.id}" aria-label="上へ">▲</button><button class="btn small" data-act="down" data-id="${b.id}" aria-label="下へ">▼</button>` : ''}
-         <button class="btn small ghost" data-act="del" data-id="${b.id}">削除</button>`;
-    return `<div class="book ${b.status}"><div class="pos">${b.status === 'done' ? '✓' : pos}</div>
+      ? `<span class="muted">${esc(b.finishedAt || '')} 聴了</span> ${del}`
+      : listFilter === 'next'
+        ? `${b.status === 'listening' ? '<span class="muted">再生中</span>' : `<button class="btn small" data-act="start" data-id="${b.id}">聴き始める</button>`}
+           <button class="btn small" data-act="finish" data-id="${b.id}">聴了</button>
+           <button class="btn small" data-act="up" data-id="${b.id}" aria-label="上へ">▲</button><button class="btn small" data-act="down" data-id="${b.id}" aria-label="下へ">▼</button>
+           ${dur}<button class="btn small ghost" data-act="toBacklog" data-id="${b.id}">積読に戻す</button>${del}`
+        : `<button class="btn small primary" data-act="toNext" data-id="${b.id}">＋ 次に聴く</button>
+           <button class="btn small" data-act="finish" data-id="${b.id}">聴了</button>${dur}${del}`;
+    const pos = b.status === 'done' ? '✓' : listFilter === 'next' ? nx.indexOf(b) + 1 : '・';
+    return `<div class="book ${b.status}"><div class="pos">${pos}</div>
       <div class="grow"><div class="t">${title}</div>${bookMeta(b)}<div class="row acts">${acts}</div></div></div>`;
   }).join('');
-  return h + '</section>';
 }
 
 function viewStats() {
@@ -315,7 +373,8 @@ function viewStats() {
   let unknown = 0;
   q.forEach(b => { cnt[b.service]++; if (b.minutes) rem[b.service] += remaining(b); else unknown++; });
   const remAll = rem.audiobookjp + rem.audible, pace = recentPace();
-  const eta = p => { if (!p || !remAll) return '—'; const d = Math.ceil(remAll / p); return `約${d}日（${dkey(addDays(new Date(), d)).replace(/-/g, '/')}ごろ）`; };
+  const nx = nextList(), remNext = nx.reduce((a, b) => a + (b.minutes ? remaining(b) : 0), 0);
+  const eta = (p, r = remAll) => { if (!p || !r) return '—'; const d = Math.ceil(r / p); return `約${d}日（${dkey(addDays(new Date(), d)).replace(/-/g, '/')}ごろ）`; };
 
   // ヒートマップ：直近17週、列=週(日曜始まり)
   const WEEKS = 17, today = new Date(), start = addDays(today, -(today.getDay() + 7 * (WEEKS - 1)));
@@ -334,13 +393,18 @@ function viewStats() {
       </div></section>
     <section class="card"><h2>直近17週間</h2><div class="heat">${cells}</div>
       <div class="legend">0分 <i style="background:var(--h0)"></i><i style="background:var(--h1)"></i><i style="background:var(--h2)"></i><i style="background:var(--h3)"></i> 目標の2倍〜</div></section>
-    <section class="card"><h2>積読の残り時間</h2>
+    <section class="card"><h2>全体の残り時間（次に聴く＋積読）</h2>
       ${remAll ? `<div class="stack"><i class="audiobookjp" style="width:${rem.audiobookjp / remAll * 100}%"></i><i class="audible" style="width:${rem.audible / remAll * 100}%"></i></div>` : ''}
       <p style="margin:10px 0 4px"><span class="dot" style="background:var(--abj)"></span>audiobook.jp：${cnt.audiobookjp}冊・${fmtMin(rem.audiobookjp)}</p>
       <p style="margin:0 0 10px"><span class="dot" style="background:var(--aud)"></span>Audible：${cnt.audible}冊・${fmtMin(rem.audible)}</p>
       ${unknown ? `<p class="muted">※再生時間が未入力の本が${unknown}冊あります（集計に含まれません）</p>` : ''}
       <p style="margin:0">目標どおり（1日${goal}分）なら：<b>${eta(goal)}</b></p>
       <p style="margin:0">直近14日のペース（1日${Math.round(pace)}分）なら：<b>${eta(pace)}</b></p>
+    </section>
+    <section class="card"><h2>「次に聴く」の見通し</h2>
+      <p style="margin:0 0 6px">${nx.length}冊・残り ${fmtMin(remNext)}</p>
+      <p style="margin:0">目標どおり（1日${goal}分）なら：<b>${eta(goal, remNext)}</b></p>
+      <p style="margin:0">直近14日のペースなら：<b>${eta(pace, remNext)}</b></p>
     </section>`;
 }
 
@@ -464,6 +528,10 @@ document.addEventListener('click', e => {
       break;
     }
     case 'filter': listFilter = el.dataset.f; render(); break;
+    case 'toNext': setNext(id, true); break;
+    case 'toBacklog': setNext(id, false); break;
+    case 'random': pickRandom(); break;
+    case 'gotoBacklog': tab = 'list'; listFilter = 'backlog'; render(); break;
     case 'goto': tab = el.dataset.tab; render(); break;
     case 'search': {
       const q = $('#addForm').title.value.trim();
@@ -482,6 +550,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('submit', e => { if (e.target.id === 'addForm') { e.preventDefault(); addBook(e.target); } });
 document.addEventListener('input', e => {
+  if (e.target.id === 'searchQ') { searchQ = e.target.value; $('#rows').innerHTML = listRows(); return; }
   if (e.target.name === 'url' && e.target.form?.id === 'addForm') {
     const f = e.target.form, p = parseEntry(e.target.value);
     if (!p.url) return;
@@ -496,6 +565,7 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'svcFilter') { svcFilter = t.value; $('#rows').innerHTML = listRows(); }
   if (t.id === 'goal') { const v = Math.round(Number(t.value)); if (v >= 1 && v <= 600) { state.settings.goal = v; save(); render(); } }
   if (t.id === 'remindAt' && /^\d\d:\d\d$/.test(t.value)) { state.settings.remindAt = t.value; state.notifiedOn = ''; save(); render(); }
   if (t.id === 'importFile' && t.files[0]) {
