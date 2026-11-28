@@ -56,7 +56,7 @@ function parseEntry(text) {
     minutes = d[1] ? d[1] * 60 + (+d[2] || 0) : d[3] ? +d[3] : d[4] * 60 + +d[5];
     rest = rest.slice(0, d.index).trim();
   }
-  const q = rest.match(/[『「](.+?)[』」]/);
+  const q = url && rest.match(/『(.+?)』/);   // 共有文面「『タイトル』を聴こう URL」の形だけ
   let title = (q ? q[1] : rest).trim();
   if (!title && url) title = titleFromUrl(url);
   return { url, title: title.slice(0, 200), minutes, service: detectService(url) };
@@ -157,10 +157,11 @@ function addBook(f) {
 function addBulk(text, fallbackService) {
   let n = 0;
   text.split(/\r?\n/).forEach(line => {
-    const e = parseEntry(line);
+    const [main, ...au] = line.split(/\s*[|｜]\s*/);          // 「タイトル | 著者」の形にも対応
+    const e = parseEntry(main);
     if (!e.title) return;
     state.books.push({
-      id: uid(), title: e.title, author: '', url: e.url, service: e.service || fallbackService,
+      id: uid(), title: e.title, author: au.join(' ').trim().slice(0, 100), url: e.url, service: e.service || fallbackService,
       minutes: e.minutes, listened: 0, status: 'queue', addedAt: dkey(),
     });
     n++;
@@ -273,7 +274,7 @@ function viewList() {
     </form>
     <details style="margin-top:14px"><summary class="muted" style="cursor:pointer">まとめて追加（1行に1冊）</summary>
       <div class="add" style="display:grid;gap:8px;margin-top:8px">
-        <textarea id="bulkText" rows="6" placeholder="1行に1冊。タイトルだけでも、URLや再生時間を付けてもOK&#10;例）&#10;嫌われる勇気 6時間30分&#10;サピエンス全史 上 https://www.audible.co.jp/pd/…"></textarea>
+        <textarea id="bulkText" rows="6" placeholder="1行に1冊。タイトルだけでも、URLや再生時間を付けてもOK&#10;例）&#10;嫌われる勇気 6時間30分&#10;運動脳 | アンデシュ・ハンセン&#10;サピエンス全史 上 https://www.audible.co.jp/pd/…"></textarea>
         <div class="row">
           <label style="flex:1 1 140px">URLがない行のサービス<select id="bulkService"><option value="audiobookjp">audiobook.jp</option><option value="audible">Audible</option></select></label>
           <button class="btn primary" type="button" data-act="bulk">まとめて追加</button>
