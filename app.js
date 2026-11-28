@@ -46,6 +46,29 @@ function detectService(url) {
   if (/audiobook\.jp/i.test(url)) return 'audiobookjp';
   return '';
 }
+// 「タイトル＋URL」が混ざった文字列（共有やコピーの文面）から、URL・タイトル・再生時間を取り出す
+function parseEntry(text) {
+  text = String(text || '').trim();
+  const url = safeUrl((text.match(/https?:\/\/\S+/) || [''])[0]);
+  let rest = text.replace(/https?:\/\/\S+/g, ' ').trim(), minutes = 0;
+  const d = rest.match(/(?:^|\s)(?:(\d{1,3})\s*時間\s*(?:(\d{1,2})\s*分)?|(\d{1,3})\s*分|(\d{1,3}):(\d{2}))\s*$/);
+  if (d) {
+    minutes = d[1] ? d[1] * 60 + (+d[2] || 0) : d[3] ? +d[3] : d[4] * 60 + +d[5];
+    rest = rest.slice(0, d.index).trim();
+  }
+  const q = rest.match(/[『「](.+?)[』」]/);
+  let title = (q ? q[1] : rest).trim();
+  if (!title && url) title = titleFromUrl(url);
+  return { url, title: title.slice(0, 200), minutes, service: detectService(url) };
+}
+// AudibleのURLは /pd/タイトル-オーディオブック/B0XXXXXXXX の形なので、そこからタイトルを復元できる
+function titleFromUrl(url) {
+  try {
+    const m = new URL(url).pathname.match(/\/pd\/([^/]+)\/[A-Z0-9]{10}/i);
+    if (!m) return '';
+    return decodeURIComponent(m[1]).replace(/-?(オーディオブック|Audiobook)$/i, '').replace(/-/g, ' ').trim();
+  } catch (e) { return ''; }
+}
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2200);
@@ -131,6 +154,30 @@ function addBook(f) {
   draft = null; save(); render(); toast('リストに追加しました');
 }
 
+function addBulk(text, fallbackService) {
+  let n = 0;
+  text.split(/\r?\n/).forEach(line => {
+    const e = parseEntry(line);
+    if (!e.title) return;
+    state.books.push({
+      id: uid(), title: e.title, author: '', url: e.url, service: e.service || fallbackService,
+      minutes: e.minutes, listened: 0, status: 'queue', addedAt: dkey(),
+    });
+    n++;
+  });
+  if (!n) return toast('追加できる行がありませんでした');
+  save(); render(); toast(`${n}冊を追加しました`);
+}
+function setDuration(id) {
+  const b = state.books.find(x => x.id === id); if (!b) return;
+  const cur = b.minutes ? `${Math.floor(b.minutes / 60)}:${pad(b.minutes % 60)}` : '';
+  const v = prompt(`「${b.title}」の再生時間（例 6:30 または 6時間30分）`, cur);
+  if (v === null) return;
+  const m = parseEntry('x ' + v).minutes;
+  if (!m) return toast('時間を読み取れませんでした');
+  b.minutes = m; save(); render();
+}
+
 /* ---------- 画面 ---------- */
 function bookMeta(b) {
   const parts = [];
@@ -204,7 +251,8 @@ function viewList() {
   const d = draft || {};
   let h = `<section class="card"><h2>本を追加</h2>
     <form class="add" id="addForm" autocomplete="off">
-      <label>作品ページのURL（任意・貼るとサービスを自動判別）<input name="url" type="url" inputmode="url" placeholder="https://audiobook.jp/… または https://www.audible.co.jp/…" value="${esc(d.url)}"></label>
+      <label>作品ページのURL、または共有でコピーした文面（任意）<input name="url" type="text" inputmode="url" autocapitalize="off" placeholder="https://audiobook.jp/… または https://www.audible.co.jp/…" value="${esc(d.url)}"></label>
+      <div class="muted" id="urlHint">貼るとサービスを判別します。タイトルは、文面やAudibleのURLに含まれていれば自動で入ります。</div>
       <label>タイトル<input name="title" type="text" required value="${esc(d.title)}"></label>
       <div class="two">
         <label>著者（任意）<input name="author" type="text"></label>
@@ -222,7 +270,15 @@ function viewList() {
         <button class="btn small" type="button" data-act="search" data-s="audiobookjp">audiobook.jpで探す</button>
         <button class="btn small" type="button" data-act="search" data-s="audible">Audibleで探す</button>
       </div>
-    </form></section>`;
+    </form>
+    <details style="margin-top:14px"><summary class="muted" style="cursor:pointer">まとめて追加（1行に1冊）</summary>
+      <div class="add" style="display:grid;gap:8px;margin-top:8px">
+        <textarea id="bulkText" rows="6" placeholder="1行に1冊。タイトルだけでも、URLや再生時間を付けてもOK&#10;例）&#10;嫌われる勇気 6時間30分&#10;サピエンス全史 上 https://www.audible.co.jp/pd/…"></textarea>
+        <div class="row">
+          <label style="flex:1 1 140px">URLがない行のサービス<select id="bulkService"><option value="audiobookjp">audiobook.jp</option><option value="audible">Audible</option></select></label>
+          <button class="btn primary" type="button" data-act="bulk">まとめて追加</button>
+        </div>
+      </div></details></section>`;
 
   h += `<section class="card"><div class="seg">
       <button data-act="filter" data-f="queue" class="${listFilter === 'queue' ? 'on' : ''}">聴く順 (${q.length})</button>
@@ -240,6 +296,7 @@ function viewList() {
       ? `<span class="muted">${esc(b.finishedAt || '')} 聴了</span> <button class="btn small ghost" data-act="del" data-id="${b.id}">削除</button>`
       : `${b.status === 'listening' ? '<span class="muted">再生中</span>' : `<button class="btn small" data-act="start" data-id="${b.id}">聴き始める</button>`}
          <button class="btn small" data-act="finish" data-id="${b.id}">聴了</button>
+         <button class="btn small" data-act="dur" data-id="${b.id}">${b.minutes ? '時間を変更' : '時間を設定'}</button>
          ${listFilter === 'queue' ? `<button class="btn small" data-act="up" data-id="${b.id}" aria-label="上へ">▲</button><button class="btn small" data-act="down" data-id="${b.id}" aria-label="下へ">▼</button>` : ''}
          <button class="btn small ghost" data-act="del" data-id="${b.id}">削除</button>`;
     return `<div class="book ${b.status}"><div class="pos">${b.status === 'done' ? '✓' : pos}</div>
@@ -412,6 +469,8 @@ document.addEventListener('click', e => {
       window.open(q ? SERVICES[el.dataset.s].search(q) : SERVICES[el.dataset.s].home, '_blank', 'noopener');
       break;
     }
+    case 'bulk': addBulk($('#bulkText').value, $('#bulkService').value); break;
+    case 'dur': setDuration(id); break;
     case 'notify': toggleNotify(); break;
     case 'ics': downloadIcs(); break;
     case 'export': download(`mimidoku-${dkey()}.json`, JSON.stringify(state, null, 2), 'application/json'); break;
@@ -423,7 +482,15 @@ document.addEventListener('click', e => {
 document.addEventListener('submit', e => { if (e.target.id === 'addForm') { e.preventDefault(); addBook(e.target); } });
 document.addEventListener('input', e => {
   if (e.target.name === 'url' && e.target.form?.id === 'addForm') {
-    const s = detectService(e.target.value); if (s) e.target.form.service.value = s;
+    const f = e.target.form, p = parseEntry(e.target.value);
+    if (!p.url) return;
+    if (p.service) f.service.value = p.service;
+    if (e.target.value.trim() !== p.url) e.target.value = p.url;      // 文面ごと貼られたらURLだけ残す
+    if (p.title && !f.title.value.trim()) f.title.value = p.title;
+    if (p.minutes && !f.h.value && !f.m.value) { f.h.value = Math.floor(p.minutes / 60) || ''; f.m.value = p.minutes % 60 || ''; }
+    const hint = $('#urlHint');
+    if (hint) hint.textContent = (p.service ? SERVICES[p.service].name + ' と判別しました。' : 'サービスを判別できませんでした。下で選んでください。')
+      + (f.title.value.trim() ? '' : 'タイトルはURLから取得できないため、入力してください。');
   }
 });
 document.addEventListener('change', e => {
@@ -445,10 +512,8 @@ document.addEventListener('change', e => {
   // 共有メニュー（Web Share Target）や ?url=…&title=… から開かれたとき
   const p = new URLSearchParams(location.search);
   if (p.has('title') || p.has('text') || p.has('url')) {
-    const text = p.get('text') || '';
-    const url = safeUrl(p.get('url') || (text.match(/https?:\/\/\S+/) || [''])[0]);
-    const title = (p.get('title') || text.replace(/https?:\/\/\S+/g, '')).trim().slice(0, 200);
-    draft = { url, title, service: detectService(url) };
+    const e = parseEntry(`${p.get('text') || ''} ${p.get('url') || ''}`);
+    draft = { url: e.url, title: (p.get('title') || e.title).trim().slice(0, 200), service: e.service };
     tab = 'list';
     history.replaceState(null, '', location.pathname);
   }

@@ -27,7 +27,7 @@ body {
   line-height: 1.6; -webkit-text-size-adjust: 100%;
   padding-bottom: calc(76px + env(safe-area-inset-bottom));
 }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 
 .top {
@@ -101,7 +101,7 @@ main { max-width: 640px; margin: 0 auto; padding: 8px 16px 24px; }
 
 form.add { display: grid; gap: 8px; }
 form.add .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-input[type=text], input[type=url], input[type=number], input[type=time], select {
+input[type=text], input[type=url], input[type=number], input[type=time], select, textarea {
   width: 100%; border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 9px 10px; min-width: 0;
 }
 label { font-size: 12px; color: var(--sub); display: grid; gap: 3px; }

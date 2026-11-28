@@ -1,5 +1,5 @@
 // オフラインでも開けるようにするための最小限のService Worker
-const CACHE = 'mimidoku-v1';
+const CACHE = 'mimidoku-v2';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', e => {
